@@ -876,7 +876,20 @@
     };
     var names = aliases[cfg.provider] || [cfg.provider];
     function matches(s) { return names.some(function (n) { return norm(s).indexOf(norm(n)) >= 0; }); }
-    var chosen = false;
+    // Report-confirmed Unicom form: hidden transport fields are populated by
+    // the page's own login handler; never write those or submit the form directly.
+    var unicomForm = query('#loginform'), unicomButton = query('#loginNet');
+    var unicomUser = query('#username0'), unicomPass = query('#password0');
+    var unicomConsent = query('#checkbox');
+    var unicom = unicomForm && unicomForm.tagName === 'FORM' &&
+      visible(unicomUser) && visible(unicomPass) && unicomUser.type === 'text' && unicomPass.type === 'password' &&
+      visible(unicomButton) && unicomButton.tagName === 'INPUT' && unicomButton.type === 'text' &&
+      /(?:^|\s)login_btn(?:\s|$)/.test(unicomButton.className) &&
+      unicomForm.contains(unicomUser) && unicomForm.contains(unicomPass) && unicomForm.contains(unicomButton) &&
+      visible(unicomConsent) && unicomConsent.type === 'checkbox' && unicomForm.contains(unicomConsent) &&
+      /中国联通/.test(document.title || '') && /免责声明/.test(text(document.body));
+    if (unicom) { username = unicomUser; password = unicomPass; }
+    var chosen = !!unicom;
     var select = cfg.providerSelector ? query(cfg.providerSelector) : Array.from(document.querySelectorAll('select')).find(function (el) { return visible(el) && Array.from(el.options).some(function (o) { return matches(o.text); }); });
     if (select && select.tagName === 'SELECT' && visible(select)) {
       var option = Array.from(select.options).find(function (o) { return !o.disabled && (cfg.providerValue ? o.value === cfg.providerValue : matches(o.text)); });
@@ -903,10 +916,15 @@
     }
     var buttons = Array.from(document.querySelectorAll('button,input[type=submit],input[type=button],a'));
     var button = cfg.loginSelector ? query(cfg.loginSelector) : buttons.find(function (el) { return visible(el) && /^(登\s*录|登录上网|连接|立即登录|login|log in|sign in)$/i.test(text(el)); });
+    if (unicom && !cfg.loginSelector) button = unicomButton;
     if (!visible(button)) return result('waiting', '暂未找到登录按钮。');
     if (window.__campusHelperSubmitted) return result('submitted', '登录请求已提交，等待页面确认…');
     change(username, cfg.username + cfg.accountSuffix);
     change(password, cfg.password);
+    if (unicom && !unicomConsent.checked) {
+      unicomConsent.click();
+      if (!unicomConsent.checked) return result('blocked', '请在认证页确认免责声明后重试。');
+    }
     window.__campusHelperSubmitted = true;
     button.click();
     return result('submitted', '登录请求已提交，等待页面确认…');

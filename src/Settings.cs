@@ -28,7 +28,11 @@ namespace CampusNet
 
 		public string Provider = "校园网";
 
-		public bool Startup;
+		public bool NetworkMonitorEnabled;
+
+        public int NetworkMonitorMinutes = 5;
+
+        public bool Startup;
 
 		public bool ShowBrowserOnStartup;
 

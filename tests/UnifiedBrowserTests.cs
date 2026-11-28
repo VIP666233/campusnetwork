@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -79,6 +79,22 @@ class UnifiedBrowserTests
                 var renamed = await browser.EvaluateAsync(LoginService.BuildScript(unknown,"fixture-secret",false),token);
                 Check((string)renamed["adapter"]=="huadian" && (string)renamed["state"]=="submitted","Huadian identification does not depend on guessed input names");
 
+                foreach (string scenario in new[] { "valid", "checked", "wrong-title", "wrong-button" }) {
+                    string html = "<!doctype html><meta charset='utf-8'><title>中国联通WLAN校园上网服务</title><form id='loginform'><input type='hidden' id='username' value='untouched'><input type='hidden' id='password' value='untouched'><input id='username0'><input id='password0' type='password'><label><input type='checkbox' id='checkbox'>我已阅读并且同意免责声明</label><input type='text' id='loginNet' class='login_btn' onclick='if(checkbox.checked)window.submitCount++'></form>";
+                    if(scenario=="checked") html=html.Replace("type='checkbox'", "type='checkbox' checked");
+                    if(scenario=="wrong-title") html=html.Replace("中国联通WLAN校园上网服务", "Other portal");
+                    if(scenario=="wrong-button") html=html.Replace("class='login_btn'", "class='other'");
+                    await Reset(browser,html,token);
+                    var settings = new Settings { Url=server.Url, Username="fixture-user", Provider="中国联通" };
+                    bool positive=scenario=="valid" || scenario=="checked";
+                    var state=await browser.EvaluateAsync(LoginService.BuildScript(settings,"fixture-secret",false),token);
+                    Check(positive ? (string)state["state"]=="submitted" : (string)state["state"]!="submitted", "Unicom fingerprint / "+scenario);
+                    await browser.EvaluateAsync(LoginService.BuildScript(settings,"fixture-secret",false),token);
+                    var fields=await browser.EvaluateAsync("({count:submitCount,user:username0.value,pass:password0.value,hiddenUser:document.getElementById('username').value,hiddenPass:document.getElementById('password').value,consent:checkbox.checked})",token);
+                    Check(Convert.ToInt32(fields["count"])==(positive?1:0), "Unicom single submission / "+scenario);
+                    Check((string)fields["hiddenUser"]=="untouched" && (string)fields["hiddenPass"]=="untouched", "Unicom transport fields preserved / "+scenario);
+                    Check(positive ? (string)fields["pass"]=="fixture-secret" && (string)fields["user"]=="fixture-user" && Convert.ToBoolean(fields["consent"]) : (string)fields["pass"]=="", "Unicom credentials / "+scenario);
+                }
                 string imageTemplate = File.ReadAllText(imageFile,Encoding.UTF8);
                 foreach (string scenario in new[] { "campus","mobile","unicom","telecom","iframe","hidden-image","extra-credentials","wrong-fingerprint" }) {
                     bool embedded = scenario=="iframe", negative=scenario=="hidden-image" || scenario=="extra-credentials" || scenario=="wrong-fingerprint";

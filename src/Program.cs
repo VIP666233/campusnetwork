@@ -18,19 +18,26 @@ namespace CampusNet
 				return;
 			}
 			bool createdNew;
-			using (Mutex mutex = new Mutex(true, "Local\\CampusNetLoginHelper-" + WindowsIdentity.GetCurrent().User.Value, out createdNew))
+			string instanceName = "CampusNetLoginHelper-" + WindowsIdentity.GetCurrent().User.Value;
+			bool automatic = Array.IndexOf(args, "--auto") >= 0;
+			using (Mutex mutex = new Mutex(true, "Local\\" + instanceName, out createdNew))
 			{
 				if (!createdNew)
 				{
-					if (args.Length == 0)
+					if (!automatic && !SingleInstanceWindow.RequestShow(instanceName))
 					{
-						MessageBox.Show("程序已在运行。请双击通知区域中的校园网图标打开窗口。", "校园网自动登录");
+						MessageBox.Show("未能唤出已运行的窗口。若托盘中仍是旧版本，请先退出旧版，再打开新版。", "校园网自动登录");
 					}
 					return;
 				}
 				try
 				{
-					Application.Run(new MainForm(Array.IndexOf(args, "--auto") >= 0));
+					using (var activation = new SingleInstanceWindow(instanceName))
+					using (var form = new MainForm(automatic))
+					{
+						activation.OnShow = form.RestoreFromShortcut;
+						Application.Run(form);
+					}
 				}
 				finally
 				{

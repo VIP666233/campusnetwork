@@ -30,16 +30,19 @@ jobs:
       - name: Browser protocol and transport
         shell: powershell
         run: ./tests/run-protocol-tests.ps1
+      - name: Background network monitor
+        shell: powershell
+        run: ./tests/run-monitor-tests.ps1
       - name: Login flow
         shell: powershell
         run: ./tests/run-flow-tests.ps1
       - name: Three-page browser integration
         shell: powershell
         run: ./tests/run-unified-browser-tests.ps1
-      - name: Build v1.10.0
+      - name: Build v1.10.8
         shell: powershell
         run: ./build.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: CampusNetLoginHelper-v1.10.0-unified
+          name: CampusNetLoginHelper-v1.10.8
           path: dist/*

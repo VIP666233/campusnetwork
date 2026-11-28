@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -10,7 +10,13 @@ namespace CampusNet
 {
 	public sealed class MainForm : Form
 	{
-		private TextBox address;
+		private CheckBox monitorEnabled;
+        private NumericUpDown monitorMinutes;
+        private readonly System.Windows.Forms.Timer monitorTimer = new System.Windows.Forms.Timer();
+        private CancellationTokenSource monitorProbe;
+        private Settings monitorSettings;
+        private bool monitorChecking;
+        private TextBox address;
 
 		private TextBox username;
 
@@ -71,6 +77,7 @@ namespace CampusNet
 			automatic = auto;
 			Build();
 			ReadSettings();
+            monitorTimer.Tick += async delegate { await CheckNetworkAsync(); };
 			if (auto)
 			{
 				base.ShowInTaskbar = false;
@@ -130,7 +137,7 @@ namespace CampusNet
 
 		private void Build()
 		{
-			Text = "校园网自动登录 v1.10.0";
+			Text = "校园网自动登录 v1.10.8";
 			base.ClientSize = new Size(744, 700);
 			base.StartPosition = FormStartPosition.CenterScreen;
 			Size size2 = (MaximumSize = base.Size);
@@ -255,7 +262,15 @@ namespace CampusNet
 				catch (Exception ex) { MessageBox.Show(this, ex.Message, "无法开始检测", MessageBoxButtons.OK, MessageBoxIcon.Information); }
 			};
 			LabelAt(value, "检测不填写账号密码，也不会提交登录。", 24, 189).ForeColor = Color.FromArgb(96, 110, 122);
-			ProjectLinks.Add(value, 316);
+			monitorEnabled = new CheckBox { Text = "定时检测网络，断网自动重连", AutoSize = true, Location = new Point(365, 84) };
+            monitorMinutes = new NumericUpDown { Minimum = 1, Maximum = 1440, Value = 5, Location = new Point(400, 119), Size = new Size(65, 26), Enabled = false };
+            value.Controls.Add(monitorEnabled);
+            value.Controls.Add(monitorMinutes);
+            LabelAt(value, "每", 365, 123);
+            LabelAt(value, "分钟", 475, 123);
+            LabelAt(value, "保存后生效，连续两次异常后重连。", 365, 154).ForeColor = Color.FromArgb(96, 110, 122);
+            monitorEnabled.CheckedChanged += delegate { monitorMinutes.Enabled = monitorEnabled.Checked; };
+            ProjectLinks.Add(value, 316);
 			state = new Label
 			{
 				Text = "准备就绪",
@@ -393,6 +408,13 @@ namespace CampusNet
 			Activate();
 		}
 
+		internal void RestoreFromShortcut()
+		{
+			if (IsDisposed || Disposing) return;
+			Restore();
+			SingleInstanceWindow.Foreground(Handle);
+		}
+
 		private void MinimizeToTray()
 		{
 			base.ShowInTaskbar = false;
@@ -412,6 +434,8 @@ namespace CampusNet
 				Settings settings = Settings.Load();
 				address.Text = settings.Url;
 				verificationAddress.Text = settings.VerificationUrl;
+                monitorEnabled.Checked = settings.NetworkMonitorEnabled;
+                monitorMinutes.Value = Math.Max(1, Math.Min(1440, settings.NetworkMonitorMinutes));
 				username.Text = settings.Username;
 				password.Text = settings.GetPassword();
 				provider.SelectedItem = settings.Provider;
@@ -422,6 +446,7 @@ namespace CampusNet
 				startup.Checked = Settings.HasStartup();
 				showBrowser.Checked = settings.ShowBrowserOnStartup;
 				delay.Value = Math.Max(0, Math.Min(180, settings.StartupDelay));
+                ConfigureMonitor(settings);
 			}
 			catch
 			{
@@ -432,7 +457,7 @@ namespace CampusNet
 
 		private string[] EditValues()
 		{
-			return new string[8]
+			return new string[10]
 			{
 				address.Text,
 				username.Text,
@@ -441,19 +466,22 @@ namespace CampusNet
 				startup.Checked.ToString(),
 				showBrowser.Checked.ToString(),
 				delay.Value.ToString(),
-				verificationAddress.Text
+				verificationAddress.Text,
+                monitorEnabled.Checked.ToString(),
+                monitorMinutes.Value.ToString()
 			};
 		}
 
 		private Settings SaveSettings()
 		{
 			Settings settings = CaptureSettings();
-			if (settings.Startup && (settings.Username.Length == 0 || password.Text.Length == 0))
+			if ((settings.Startup || settings.NetworkMonitorEnabled) && (settings.Username.Length == 0 || password.Text.Length == 0))
 			{
-				throw new InvalidOperationException("启用开机登录前，请填写账号和密码。");
+				throw new InvalidOperationException("启用开机登录或定时检测前，请填写账号和密码。");
 			}
 			settings.Save();
 			settings.ApplyStartup();
+            ConfigureMonitor(settings);
 			changes.Accept(EditValues());
 			return settings;
 		}
@@ -487,6 +515,8 @@ namespace CampusNet
 			settings.Startup = startup.Checked;
 			settings.ShowBrowserOnStartup = showBrowser.Checked;
 			settings.StartupDelay = (int)delay.Value;
+            settings.NetworkMonitorEnabled = monitorEnabled.Checked;
+            settings.NetworkMonitorMinutes = (int)monitorMinutes.Value;
 			return settings;
 		}
 
@@ -544,20 +574,62 @@ namespace CampusNet
 			cancel.Enabled = busy;
 		}
 
-		private async Task RunLogin(bool auto)
+		private void ConfigureMonitor(Settings settings)
+        {
+            monitorTimer.Stop();
+            if (monitorProbe != null) monitorProbe.Cancel();
+            monitorSettings = settings;
+            monitorTimer.Interval = Math.Max(1, Math.Min(1440, settings.NetworkMonitorMinutes)) * 60000;
+            if (settings.NetworkMonitorEnabled) monitorTimer.Start();
+        }
+
+        private async Task CheckNetworkAsync()
+        {
+            if (monitorChecking || running != null || exitRequested || IsDisposed || !monitorSettings.NetworkMonitorEnabled) return;
+            monitorChecking = true;
+            var cfg = monitorSettings;
+            var probe = new CancellationTokenSource();
+            monitorProbe = probe;
+            bool reconnect = false;
+            try
+            {
+                reconnect = await NetworkProbe.ConfirmOfflineAsync(() => NetworkProbe.IsOnlineAsync(cfg.VerificationUrl, probe.Token), () => Task.Delay(3000, probe.Token));
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception) { /* Do not reconnect on an internal monitor error. */ }
+            finally
+            {
+                if (monitorProbe == probe) monitorProbe = null;
+                probe.Dispose();
+                monitorChecking = false;
+            }
+            if (reconnect && !exitRequested && !IsDisposed && running == null && cfg == monitorSettings && cfg.NetworkMonitorEnabled)
+            {
+                if (String.IsNullOrWhiteSpace(cfg.Username) || String.IsNullOrEmpty(cfg.EncryptedPassword))
+                {
+                    Report("定时检测发现网络异常，请填写账号密码并保存设置。", true);
+                    return;
+                }
+                Report("【定时检测】连续两次无法访问验证地址，开始自动重连校园网…");
+                await RunLogin(true, cfg);
+            }
+        }
+
+        private async Task RunLogin(bool auto, Settings saved = null)
 		{
 			if (running != null)
 			{
 				return;
 			}
-			running = new CancellationTokenSource();
+			if (monitorProbe != null) monitorProbe.Cancel();
+            running = new CancellationTokenSource();
 			Busy(true);
 			bool completed = false;
 			try
 			{
-				Settings cfg = CaptureSettings();
+				Settings cfg = saved ?? CaptureSettings();
 				string selectedProvider = cfg.Provider;
-				if (string.IsNullOrWhiteSpace(cfg.Username) || password.Text.Length == 0)
+				if (string.IsNullOrWhiteSpace(cfg.Username) || cfg.GetPassword().Length == 0)
 				{
 					throw new InvalidOperationException("请填写账号和密码，然后点击连接。");
 				}
@@ -576,7 +648,8 @@ namespace CampusNet
 					Report(s);
 				}, running.Token);
 				completed = !notice.Failed;
-				Report(notice.Title + "；" + notice.Status + "。" + notice.Detail.Replace("\n", " "), notice.Failed);
+				string reconnectPrefix = saved == null ? "" : (notice.Failed ? "【定时检测】自动重连失败；" : notice.Verified ? "【定时检测】自动重连成功；" : "【定时检测】自动重连流程已完成；");
+                Report(reconnectPrefix + notice.Title + "；" + notice.Status + "。" + notice.Detail.Replace("\n", " "), notice.Failed);
 				if (notification != null && !notification.IsDisposed)
 				{
 					notification.Close();
@@ -590,11 +663,11 @@ namespace CampusNet
 			}
 			catch (OperationCanceledException)
 			{
-				Report("登录已取消。尚未确认认证结果。");
+				Report(saved == null ? "登录已取消。尚未确认认证结果。" : "【定时检测】自动重连已取消，尚未确认认证结果。");
 			}
 			catch (Exception ex2)
 			{
-				Report("登录未完成：" + ex2.Message, true);
+				Report((saved == null ? "登录未完成：" : "【定时检测】自动重连未完成：") + ex2.Message, true);
 				if (auto)
 				{
 					Restore();
@@ -610,7 +683,7 @@ namespace CampusNet
 			{
 				Close();
 			}
-			else if (auto && completed)
+			else if (auto && completed && saved == null)
 			{
 				MinimizeToTray();
 			}
@@ -620,6 +693,9 @@ namespace CampusNet
 		{
 			if (disposing)
 			{
+                monitorTimer.Stop();
+                monitorTimer.Dispose();
+                if (monitorProbe != null) monitorProbe.Cancel();
 				if (notification != null)
 				{
 					notification.Dispose();
